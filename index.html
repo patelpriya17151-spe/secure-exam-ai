@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SecureExam AI | Smart Proctoring Monitoring</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="loading" class="loading-overlay">
+        <div class="loader"></div>
+        <p>Initializing SecureExam AI Engine...</p>
+    </div>
+
+    <div class="container">
+        <header class="header">
+            <div class="header-left">
+                <h1>SecureExam AI</h1>
+                <p style="color: var(--text-muted); font-size: 0.875rem;">Proctoring Dashboard v2.0</p>
+            </div>
+            <div class="header-right">
+                <div class="status-badge" id="status-badge">
+                    <div class="status-indicator"></div>
+                    <span id="status-text">System Standby</span>
+                </div>
+            </div>
+        </header>
+
+        <aside class="sidebar">
+            <div class="info-card">
+                <h3>Session Information</h3>
+                <div class="info-item">
+                    <span class="label">Student</span>
+                    <span class="value">Deepak Sharma</span>
+                </div>
+                <div class="info-item">
+                    <span class="label">Subject</span>
+                    <span class="value">AI & Machine Learning</span>
+                </div>
+                <div class="info-item">
+                    <span class="label">Time Limit</span>
+                    <span class="value" id="timer">45:00</span>
+                </div>
+            </div>
+
+            <div class="info-card">
+                <h3>Infraction Summary</h3>
+                <div class="info-item">
+                    <span class="label">Total Violations</span>
+                    <span class="value" id="violation-count" style="color: var(--danger);">0</span>
+                </div>
+                <div class="info-item">
+                    <span class="label">Focus Score</span>
+                    <span class="value" id="focus-score" style="color: var(--accent);">100%</span>
+                </div>
+            </div>
+
+            <div class="log-section">
+                <div class="log-header">
+                    <h3 style="font-size: 0.75rem; text-transform: uppercase;">Violation Log</h3>
+                    <span style="font-size: 0.7rem; color: var(--text-muted);" id="log-count">0 Entries</span>
+                </div>
+                <div class="log-content" id="log-content">
+                    <!-- Logs will appear here -->
+                    <div style="text-align: center; color: var(--text-muted); padding: 2rem; font-size: 0.8rem;">
+                        No violations recorded
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <main class="main-content">
+            <div class="viewer-wrapper" id="viewer-wrapper">
+                <div id="webcam-container"></div>
+                <div class="overlay-msg" id="overlay-msg">Warning: Facing Away</div>
+            </div>
+
+            <div class="prediction-grid" id="prediction-grid">
+                <!-- Mini cards for probabilities -->
+            </div>
+        </main>
+
+        <div class="controls">
+            <button class="btn btn-primary" id="start-btn" onclick="init()">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+                Commence Proctoring
+            </button>
+            <button class="btn btn-danger" id="stop-btn" onclick="stopWebcam()" style="display: none;">
+                Terminate Session
+            </button>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+    <script type="text/javascript">
+        const URL = "./model-train/";
+        let model, webcam, maxPredictions;
+        let isRunning = false;
+        
+        // Proctoring State
+        let violations = 0;
+        let sustainedAwayFrameCount = 0;
+        const AWAY_THRESHOLD = 30; // Frames (approx 1s at 30fps)
+        let lastLoggedViolation = "";
+        let totalFrames = 0;
+        let frontFrames = 0;
+
+        // Timer
+        let secondsRemaining = 2700; // 45 mins
+        let timerInterval;
+
+        function updateTimer() {
+            const mins = Math.floor(secondsRemaining / 60);
+            const secs = secondsRemaining % 60;
+            document.getElementById('timer').innerText = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+            if (secondsRemaining > 0) secondsRemaining--;
+        }
+
+        async function init() {
+            if (isRunning) return;
+            
+            const startBtn = document.getElementById('start-btn');
+            startBtn.disabled = true;
+            startBtn.innerHTML = '<div class="loader" style="width: 20px; height: 20px; border-width: 2px; margin: 0;"></div> Booting...';
+
+            const timeout = setTimeout(() => {
+                if (isRunning) return;
+                startBtn.disabled = false;
+                startBtn.innerHTML = 'Retry Session';
+                alert("Session Initialization Timeout: Please ensure you are using 'http' (not 'file://') and have granted camera permissions.");
+            }, 15000);
+
+            try {
+                console.log("Loading model from:", URL);
+                model = await tmImage.load(URL + "model.json", URL + "metadata.json");
+                console.log("Model loaded successfully. Version:", model.version || "N/A");
+                maxPredictions = model.getTotalClasses();
+
+                console.log("Setting up webcam...");
+                webcam = new tmImage.Webcam(640, 480, true);
+                await webcam.setup();
+                console.log("Webcam setup complete. Playing...");
+                await webcam.play();
+                window.requestAnimationFrame(loop);
+
+                clearTimeout(timeout);
+                console.log("Session started successfully.");
+
+                document.getElementById("webcam-container").appendChild(webcam.canvas);
+                
+                const grid = document.getElementById('prediction-grid');
+                grid.innerHTML = "";
+                for (let i = 0; i < maxPredictions; i++) {
+                    const card = document.createElement('div');
+                    card.className = "mini-card";
+                    card.innerHTML = `
+                        <span class="label" id="label-${i}">-</span>
+                        <span class="val" id="val-${i}">0%</span>
+                    `;
+                    grid.appendChild(card);
+                }
+
+                isRunning = true;
+                document.getElementById('status-badge').classList.add('active');
+                document.getElementById('status-text').innerText = "Monitoring Active";
+                document.getElementById('start-btn').style.display = 'none';
+                document.getElementById('stop-btn').style.display = 'flex';
+                
+                document.getElementById('loading').style.opacity = '0';
+                setTimeout(() => document.getElementById('loading').style.display = 'none', 500);
+                
+                timerInterval = setInterval(updateTimer, 1000);
+            } catch (err) {
+                console.error("Initialization Failed:", err);
+                alert(`System Error: ${err.name} - ${err.message}\n\nPlease check:\n1. Model folder 'model-train' contains all files.\n2. Camera permissions are granted.\n3. You are using http://127.0.0.1:8080`);
+                startBtn.disabled = false;
+                startBtn.innerHTML = 'Commence Proctoring';
+            }
+        }
+
+        async function loop() {
+            if (!isRunning) return;
+            webcam.update();
+            await predict();
+            window.requestAnimationFrame(loop);
+        }
+
+        async function predict() {
+            const prediction = await model.predict(webcam.canvas);
+            
+            let topClass = "";
+            let topProb = 0;
+
+            for (let i = 0; i < maxPredictions; i++) {
+                const className = prediction[i].className;
+                const prob = (prediction[i].probability * 100).toFixed(0);
+                
+                document.getElementById(`label-${i}`).innerText = className;
+                document.getElementById(`val-${i}`).innerText = prob + "%";
+                
+                if (prediction[i].probability > topProb) {
+                    topProb = prediction[i].probability;
+                    topClass = className;
+                }
+            }
+
+            totalFrames++;
+            if (topClass === "front") {
+                frontFrames++;
+                sustainedAwayFrameCount = 0;
+                document.getElementById('viewer-wrapper').classList.remove('alert');
+            } else if (topClass === "side way" && topProb > 0.50) {
+                sustainedAwayFrameCount++;
+                if (sustainedAwayFrameCount > AWAY_THRESHOLD) {
+                    document.getElementById('viewer-wrapper').classList.add('alert');
+                    document.getElementById('overlay-msg').innerText = "Side Look Detected";
+                    handleViolation("Side Way");
+                }
+            } else if (topProb > 0.85) {
+                // Handle cases where it's neither 'front' nor 'side way' but potentially something else if model changes
+                sustainedAwayFrameCount++;
+                if (sustainedAwayFrameCount > AWAY_THRESHOLD) {
+                    document.getElementById('viewer-wrapper').classList.add('alert');
+                    document.getElementById('overlay-msg').innerText = "Suspicious Activity";
+                    handleViolation(topClass);
+                }
+            }
+
+            // Update Focus Score
+            const score = Math.round((frontFrames / totalFrames) * 100);
+            document.getElementById('focus-score').innerText = score + "%";
+            document.getElementById('focus-score').style.color = score > 80 ? 'var(--accent)' : (score > 50 ? 'var(--primary)' : 'var(--danger)');
+        }
+
+        function playWarningBeep() {
+            try {
+                const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const oscillator = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+
+                oscillator.type = 'sine';
+                oscillator.frequency.setValueAtTime(440, audioCtx.currentTime); // A4
+                oscillator.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+
+                gainNode.gain.setValueAtTime(0, audioCtx.currentTime);
+                gainNode.gain.linearRampToValueAtTime(0.1, audioCtx.currentTime + 0.01);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.4);
+
+                oscillator.start();
+                oscillator.stop(audioCtx.currentTime + 0.4);
+            } catch(e) {
+                console.warn("Audio warning blocked or failed");
+            }
+        }
+
+        function handleViolation(type) {
+            // Avoid duplicate logs for the same continuous look-away
+            if (sustainedAwayFrameCount === AWAY_THRESHOLD + 1) {
+                violations++;
+                document.getElementById('violation-count').innerText = violations;
+                
+                const log = document.getElementById('log-content');
+                if (violations === 1) log.innerHTML = ""; // Clear placeholder
+                
+                const entry = document.createElement('div');
+                entry.className = "log-entry";
+                const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                entry.innerHTML = `
+                    <span class="log-time">${time}</span>
+                    <span class="log-type">Suspicious: ${type}</span>
+                    <span style="color: var(--text-muted)">Log #${violations}</span>
+                `;
+                log.prepend(entry);
+                document.getElementById('log-count').innerText = violations + " Entries";
+                
+                playWarningBeep();
+            }
+        }
+
+        function stopWebcam() {
+            if (webcam) {
+                webcam.stop();
+                isRunning = false;
+                clearInterval(timerInterval);
+                document.getElementById('status-badge').classList.remove('active');
+                document.getElementById('status-text').innerText = "Session Terminated";
+                document.getElementById('start-btn').style.display = 'flex';
+                document.getElementById('start-btn').disabled = false;
+                document.getElementById('stop-btn').style.display = 'none';
+            }
+        }
+
+        window.onload = () => {
+            setTimeout(() => {
+                document.getElementById('loading').style.opacity = '0';
+                setTimeout(() => document.getElementById('loading').style.display = 'none', 500);
+            }, 800);
+        };
+    </script>
+</body>
+</html>
